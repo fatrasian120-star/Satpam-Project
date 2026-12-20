@@ -5,7 +5,8 @@ on:
     inputs:
       mode:   {description: 'stills = 16 foto uji, video = semua frame', default: 'stills', type: choice, options: [stills, video]}
       shards: {description: 'jumlah job paralel (maks 20 di akun gratis)', default: '20', type: choice, options: ['10', '20']}
-      reuse_run: {description: 'OPSIONAL: nomor run lama (angka di URL run) yang frame-nya sudah jadi. Isi ini = lewati render, langsung gabung', default: '', type: string}
+      start_frame: {description: 'render ulang mulai frame ini saja (balai warga = 1100). 0 = semua', default: '0', type: string}
+      reuse_run: {description: 'OPSIONAL (dengan start_frame > 0): nomor run lama yang frame sebelum start_frame-nya dipakai ulang', default: '', type: string}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -15,11 +16,10 @@ jobs:
         run: |
           python3 - <<'PY' >> $GITHUB_OUTPUT
           import json
-          n = 1 if '${{ inputs.mode }}' == 'stills' else int('${{ inputs.shards }}'); frames = 2048; per = -(-frames // n)
-          print('matrix=' + json.dumps({'include': [{'i': i, 'a': i * per, 'b': min(frames - 1, (i + 1) * per - 1)} for i in range(n)]}))
+          n = 1 if '${{ inputs.mode }}' == 'stills' else int('${{ inputs.shards }}'); frames = 2048; st = int('${{ inputs.start_frame }}' or 0); per = -(-(frames - st) // n)
+          print('matrix=' + json.dumps({'include': [{'i': i, 'a': st + i * per, 'b': min(frames - 1, st + (i + 1) * per - 1)} for i in range(n) if st + i * per < frames]}))
           PY
   render:
-    if: ${{ inputs.reuse_run == '' }}
     needs: plan
     runs-on: ubuntu-latest
     strategy: {fail-fast: false, matrix: '${{ fromJson(needs.plan.outputs.matrix) }}'}
@@ -47,14 +47,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: 'shard-${{ matrix.i }}', path: work/out/, compression-level: 0}
   merge:
-    if: ${{ always() && inputs.mode == 'video' && (needs.render.result == 'success' || needs.render.result == 'skipped') }}
+    if: ${{ inputs.mode == 'video' }}
     needs: render
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q Satpam_Render_Paket.zip -d work && sudo apt-get install -y ffmpeg fonts-dejavu-core libass9 && pip install numpy
-      - uses: actions/download-artifact@v4
-        with: {path: shards, pattern: 'shard-*', merge-multiple: true, run-id: '${{ inputs.reuse_run || github.run_id }}', github-token: '${{ github.token }}'}
+      - name: Frame lama (run sebelumnya)
+        if: ${{ inputs.reuse_run != '' }}
+        uses: actions/download-artifact@v4
+        with: {path: shards, pattern: 'shard-*', merge-multiple: true, run-id: '${{ inputs.reuse_run }}', github-token: '${{ github.token }}'}
+      - name: Frame baru (run ini, menimpa yang lama)
+        uses: actions/download-artifact@v4
+        with: {path: shards, pattern: 'shard-*', merge-multiple: true}
       - name: Gabung frame + suara + SFX + subtitle
         run: |
           ls shards/frames | wc -l
