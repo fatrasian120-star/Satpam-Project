@@ -1,0 +1,61 @@
+name: render-short
+# Cukup unggah 2 file ke repo (root): Satpam_Render_Paket.zip dan .github/workflows/render.yml (file ini). Zip diekstrak otomatis oleh workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:   {description: 'stills = 16 foto uji, video = semua frame', default: 'stills', type: choice, options: [stills, video]}
+      shards: {description: 'jumlah job paralel (maks 20 di akun gratis)', default: '20', type: choice, options: ['10', '20']}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {matrix: '${{ steps.m.outputs.matrix }}'}
+    steps:
+      - id: m
+        run: |
+          python3 - <<'PY' >> $GITHUB_OUTPUT
+          import json
+          n = 1 if '${{ inputs.mode }}' == 'stills' else int('${{ inputs.shards }}'); frames = 2048; per = -(-frames // n)
+          print('matrix=' + json.dumps({'include': [{'i': i, 'a': i * per, 'b': min(frames - 1, (i + 1) * per - 1)} for i in range(n)]}))
+          PY
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, matrix: '${{ fromJson(needs.plan.outputs.matrix) }}'}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ekstrak paket
+        run: unzip -q Satpam_Render_Paket.zip -d work
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: three.js + Chromium + font
+        working-directory: work
+        run: |
+          (cd web && (npm ci || npm install))
+          npx --yes playwright@1.49.0 install --with-deps chromium
+          echo "CHROME=$(find ~/.cache/ms-playwright -name chrome -type f | head -1)" >> $GITHUB_ENV
+          sudo apt-get install -y fonts-dejavu-core
+      - name: Render (frame ${{ matrix.a }}-${{ matrix.b }})
+        working-directory: work/cartoon
+        run: |
+          if [ "${{ inputs.mode }}" = "stills" ]; then
+            node make.mjs ../scene/griya.js ../out/stills.png --at 1.5,6.2,10.8,13.2,15,18.8,21,24.5,30.2,33.8,36.2,40.5,43.8,49.8,59.2,66.8
+          else
+            node make.mjs ../scene/griya.js ../out/frames --range ${{ matrix.a }},${{ matrix.b }}
+          fi
+      - uses: actions/upload-artifact@v4
+        with: {name: 'shard-${{ matrix.i }}', path: work/out/, compression-level: 0}
+  merge:
+    if: ${{ inputs.mode == 'video' }}
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q Satpam_Render_Paket.zip -d work && sudo apt-get install -y ffmpeg fonts-dejavu-core libass9
+      - uses: actions/download-artifact@v4
+        with: {path: shards, pattern: 'shard-*', merge-multiple: true}
+      - name: Gabung frame + suara + SFX + subtitle
+        run: |
+          ls shards/frames | wc -l
+          bash work/tools/assemble.sh shards/frames work/narasi.wav work/scene/sync.json work/gags.json short.mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: short, path: short.mp4}
